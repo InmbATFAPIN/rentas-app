@@ -874,10 +874,33 @@ function contratoAlertaIcon(t){
 }
 
 // ── Servicios balance & rendimiento por inmueble ──
+// Deuda de una cuenta. Modelo de "corte": la última actualización de la deuda (importación de
+// recibos CFE o edición manual en CPP / ⚡ Luz) fija el saldo con fecha y hora; después solo se suman
+// los recibos y se restan los pagos registrados DESPUÉS de ese corte. Sin corte: recibos − pagos.
+function _movTs(x){return x.creado||(String(x.fecha||'').slice(0,10)+'T12:00:00');}
+function deudaCorteTs(sv){return sv.deuda_corte_ts||((sv.fecha_actualizacion||'1970-01-01')+'T23:59:59');}
+function tieneCorte(sv){return !!sv&&sv.deuda_manual!==undefined&&sv.deuda_manual!==null&&sv.deuda_manual!=='';}
 function getServicioBalance(svcId){
-  const recibos=DB.recibos_servicios.filter(r=>r.servicioId===svcId).reduce((s,r)=>s+Number(r.monto||0),0);
-  const pagos=DB.pagos_servicios.filter(p=>p.servicioId===svcId).reduce((s,p)=>s+Number(p.monto||0),0);
-  return recibos-pagos;
+  const sv=DB.servicios.find(s=>s.id===svcId);
+  const recs=DB.recibos_servicios.filter(r=>r.servicioId===svcId),pags=DB.pagos_servicios.filter(p=>p.servicioId===svcId);
+  if(tieneCorte(sv)){
+    const ts=deudaCorteTs(sv);
+    const rec=recs.filter(r=>_movTs(r)>ts).reduce((s,r)=>s+Number(r.monto||0),0);
+    const pag=pags.filter(p=>_movTs(p)>ts).reduce((s,p)=>s+Number(p.monto||0),0);
+    return Number(sv.deuda_manual||0)+rec-pag;
+  }
+  return recs.reduce((s,r)=>s+Number(r.monto||0),0)-pags.reduce((s,p)=>s+Number(p.monto||0),0);
+}
+function setDeudaCorte(sv,monto,fuente){
+  if(monto===null||monto===undefined||monto===''){delete sv.deuda_manual;delete sv.deuda_corte_ts;delete sv.deuda_fuente;}
+  else{sv.deuda_manual=Number(monto)||0;sv.deuda_corte_ts=nowISO();sv.deuda_fuente=fuente;}
+  sv.fecha_actualizacion=todayISO();
+}
+function deudaFuenteTxt(sv){
+  if(!tieneCorte(sv))return '';
+  const d=new Date(deudaCorteTs(sv));
+  const f=isNaN(d)?'':d.toLocaleDateString('es-MX',{day:'numeric',month:'short'});
+  return (sv.deuda_fuente==='cfe'?'recibo CFE':'manual')+(f?' '+f:'');
 }
 function getInmuebleDeudaTotal(inm){
   const svcs=DB.servicios.filter(s=>s.inmueble===inm&&inCartera(s));
@@ -1551,7 +1574,7 @@ function renderSubPM(){
     <button class="btn bo bfu" onclick="openCorridaSelector()" style="text-align:left;padding:12px 14px">
       <div style="display:flex;align-items:center;gap:10px"><div style="font-size:22px">💹</div>
       <div style="flex:1"><div style="font-weight:700;font-size:13px">Corrida financiera</div>
-      <div style="font-size:10px;color:var(--dim);margin-top:2px">Rentabilidad y valuación por inmueble</div></div></div>
+      <div style="font-size:10px;color:var(--dim);margin-top:2px">Por depto · renta con aumento y ganancia · PDF de 2 hojas</div></div></div>
     </button>
     <div style="font-size:10px;color:var(--dim);text-align:center;margin-top:8px">ROI de reparaciones y fichas de inmueble — próximamente</div>`;
   document.getElementById("gest-body").innerHTML=html;
@@ -2797,14 +2820,10 @@ function renderInq(){
 // ═══════════ CPP · CUENTAS POR PAGAR ═══════════
 function cppNorm(t){return t==='cfe'?'luz':t;}
 function cppSvcProp(sv){return sv.propietarioId||((DB.inmuebles.find(i=>i.nombre===sv.inmueble)||{}).propietarioId)||'';}
-function cppDeuda(sv){
-  if(sv.deuda_manual!==undefined&&sv.deuda_manual!==null&&sv.deuda_manual!=='')return Number(sv.deuda_manual)||0;
-  return Math.max(0,getServicioBalance(sv.id));
-}
+function cppDeuda(sv){return Math.max(0,getServicioBalance(sv.id));}
 function cppSetDeuda(id,val){
   const sv=DB.servicios.find(s=>s.id===id);if(!sv)return;
-  sv.deuda_manual=(val===''?null:(Number(val)||0));
-  sv.fecha_actualizacion=todayISO();
+  setDeudaCorte(sv,val===''?null:(Number(val)||0),'manual');
   saveDB('servicios');renderCPP();
 }
 function cppData(){
@@ -2965,7 +2984,7 @@ function renderLuz(){
             <input type="checkbox" ${sel?'checked':''} onchange="luzToggle('${sv.id}')" style="width:16px;height:16px;flex-shrink:0">
             <div style="flex:1;min-width:0">
               <div style="font-size:12px;font-weight:600">${sv.alias||('Medidor '+(sv.medidor||'—'))}</div>
-              <div style="font-size:9px;color:var(--dim)">${sv.no_servicio?'serv '+sv.no_servicio:(sv.cuenta?'cta '+sv.cuenta:'sin servicio')}${sv.medidor?' · med '+sv.medidor:''}${sv.fecha_limite?' · límite '+sv.fecha_limite:''}${badge}</div>
+              <div style="font-size:9px;color:var(--dim)">${sv.no_servicio?'serv '+sv.no_servicio:(sv.cuenta?'cta '+sv.cuenta:'sin servicio')}${sv.medidor?' · med '+sv.medidor:''}${sv.fecha_limite?' · límite '+sv.fecha_limite:''}${deudaFuenteTxt(sv)?' · <b style="color:'+(sv.deuda_fuente==='cfe'?'var(--g)':'var(--dim)')+'">'+deudaFuenteTxt(sv)+'</b>':''}${badge}</div>
             </div>
             <div style="text-align:right;white-space:nowrap"><span style="font-size:10px;color:var(--dim)">$</span><input type="number" value="${d||''}" placeholder="0" onchange="cppSetDeuda('${sv.id}',this.value);renderLuz()" style="width:72px;text-align:right;padding:4px 6px;border:1px solid #CBD5DF;border-radius:6px;font-size:12px;font-weight:600"></div>
           </div>`;
@@ -3112,8 +3131,8 @@ function cfeGuardar(){
     sv.no_servicio=r.servicio||sv.no_servicio||'';
     if(!sv.medidor&&r.medidor)sv.medidor=r.medidor;
     if(!sv.cuenta&&r.servicio)sv.cuenta=r.servicio;
-    sv.deuda_manual=r.cantidadTotal;sv.recibo_actual=r.total;sv.adeudos_anteriores=r.adeudos;
-    sv.fecha_limite=r.limiteISO||'';sv.fecha_actualizacion=todayISO();
+    setDeudaCorte(sv,r.cantidadTotal,'cfe');sv.recibo_actual=r.total;sv.adeudos_anteriores=r.adeudos;
+    sv.fecha_limite=r.limiteISO||'';
     if(r.match)upd++;
   });
   saveDB('servicios');closeM();
@@ -4479,7 +4498,385 @@ function exportCorridaExcel(){
 }
 
 // Selector: elegir inmueble para precargar o empezar en blanco
-function openCorridaSelector(){
+// ═══════════ CORRIDA FINANCIERA · EJECUTIVA (PDF de 2 hojas) ═══════════
+// Distribución tipo "CORRIDA_EJECUTIVA.xlsx": inquilino/depto/inmueble · renta actual + inflación → renta con aumento
+// · servicios promedio al bimestre ÷ deptos → cargo al mes · inmobiliaria (1er mes) · reparaciones · renta total y ganancia
+// · observaciones del inquilino · micro estudio de mercado (rango). Gráficas de barras apiladas.
+let CL_LAST=null; // último cálculo (para PDF)
+const CL_LS='rentas_corrida_libre_ultima';
+const CL_PER={mensual:{n:'al mes',div:1},bimestral:{n:'al bimestre',div:2},anual:{n:'al año',div:12}};
+// Colores (validados para daltonismo en orden de apilado): libre, inmobiliaria, agua, luz, predial, reparaciones
+const CL_SERIES=[
+  {k:'libre',l:'Renta libre',c:'#0059A9'},{k:'inmob',l:'Inmobiliaria',c:'#f47230'},{k:'agua',l:'Agua',c:'#00b894'},
+  {k:'luz',l:'Luz',c:'#f2a600'},{k:'predial',l:'Predial',c:'#6a4ce2'},{k:'rep',l:'Reparaciones',c:'#ee7fac'}];
+const CL_NEG='#D64545';
+function clFmt(n){const v=Math.round(Number(n)||0);return (v<0?'−':'')+'$'+Math.abs(v).toLocaleString('es-MX');}
+function clFmtK(n){const v=Math.round(Number(n)||0);return (v<0?'−':'')+'$'+(Math.abs(v)>=10000?(Math.abs(v)/1000).toFixed(1).replace('.0','')+'k':Math.abs(v).toLocaleString('es-MX'));}
+function clRango(a,b){return Math.round(a)===Math.round(b)?clFmt(a):clFmt(a)+' – '+clFmt(b);}
+function clEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function clR100(v){return Math.round((Number(v)||0)/100)*100;}
+function clLoadLast(){try{return JSON.parse(localStorage.getItem(CL_LS)||'null')||{};}catch(e){return {};}}
+function clSaveLast(v){try{localStorage.setItem(CL_LS,JSON.stringify(v));}catch(e){}}
+
+// Promedios reales de los últimos 12 meses (gastos con subcategoría) para precargar
+function clRealInmueble(nombre){
+  const hace=new Date();hace.setMonth(hace.getMonth()-12);
+  const g=DB.gastos.filter(x=>x.inmueble===nombre&&x.fecha&&new Date(x.fecha)>=hace);
+  const sum=k=>g.filter(x=>x.subcat===k).reduce((s,x)=>s+Number(x.monto||0),0);
+  const rep=g.filter(x=>/^rep_|^mant_|^plagas$/.test(x.subcat||'')||(!x.subcat&&x.categoria==='mantenimiento')).reduce((s,x)=>s+Number(x.monto||0),0);
+  return {agua:sum('serv_agua'),luz:sum('serv_luz'),predial:sum('predial'),rep};
+}
+function clInqsDe(im){return im?DB.inquilinos.filter(t=>t.estado==='activo'&&(t.inmuebleId===im.id||t.inmueble===im.nombre)):[];}
+
+function openCorridaSelector(inmId){
+  const last=clLoadLast();
+  const inms=DB.inmuebles.slice().sort((a,b)=>(a.nombre||'').localeCompare(b.nombre||''));
+  const sel=inmId||last.inmId||'';
+  const hoy=new Date(),ini=new Date(hoy.getFullYear(),hoy.getMonth()+1,1);
+  const iniTxt=last.inicio||`${ini.getFullYear()}-${String(ini.getMonth()+1).padStart(2,'0')}`;
+  const v=(k,d)=>last[k]!==undefined&&last[k]!==null&&last[k]!==''?last[k]:d;
+  const perSel=(id,def,opts)=>`<select class="fi" id="${id}" onchange="clVivo()" style="flex:0 0 118px;padding:9px 6px">${opts.map(k=>`<option value="${k}"${v(id.replace('cl-',''),def)===k?' selected':''}>${CL_PER[k].n}</option>`).join('')}</select>`;
+  const chkDiv=(id,def)=>`<label style="display:flex;gap:5px;align-items:center;font-size:11px;flex:0 0 auto;white-space:nowrap"><input type="checkbox" id="${id}-div" onchange="clVivo()" ${v(id.replace('cl-','')+'-div',def)?'checked':''}>÷ deptos</label>`;
+  const serv=(id,label,per,div)=>`<div class="fg"><label class="fl">${label}</label><div style="display:flex;gap:8px;align-items:center"><input class="fi" type="number" inputmode="decimal" id="${id}" oninput="clVivo()" value="${v(id.replace('cl-',''),'')}" placeholder="0" style="flex:1;min-width:0">${perSel(id+'-per',per,['mensual','bimestral','anual'])}${div===null?'':chkDiv(id,div)}</div><div style="display:flex;justify-content:space-between;gap:8px;font-size:10px;margin-top:3px"><span class="cl-hint" id="${id}-hint" style="color:var(--dim)"></span><b id="${id}-mes" style="color:var(--b,#0059A9);white-space:nowrap"></b></div></div>`;
+  modal(`<div class="ms" style="max-height:94vh"><div class="mh"></div>
+    <div class="mt2">💹 Corrida financiera ejecutiva</div>
+    <div style="font-size:11px;color:var(--dim);margin-bottom:12px;line-height:1.4">Por departamento: renta con aumento, servicios prorrateados y ganancia del año. Genera un PDF de 2 hojas con gráficas apiladas.</div>
+    <div class="st-sm">1 · Inquilino y renta</div>
+    <div class="fg"><label class="fl">Inmueble</label>
+      <select class="fi" id="cl-inm" onchange="clPrecargar(this.value)"><option value="">— En blanco —</option>${inms.map(im=>`<option value="${im.id}"${im.id===sel?' selected':''}>${clEsc(im.nombre)}</option>`).join('')}</select></div>
+    <div class="fg"><label class="fl">Inquilino (opcional, llena renta y depto)</label><select class="fi" id="cl-ten" onchange="clElegirInq(this.value)"></select></div>
+    <div class="grid2">
+      <div class="fg"><label class="fl">Nombre del inquilino</label><input class="fi" id="cl-nombre" value="${clEsc(v('nombre',''))}" placeholder="Ej: IVÁN SALAS"></div>
+      <div class="fg"><label class="fl">Departamento</label><input class="fi" id="cl-depto" value="${clEsc(v('depto',''))}" placeholder="Ej: Depto 1"></div>
+    </div>
+    <div class="grid2">
+      <div class="fg"><label class="fl">Renta actual $</label><input class="fi" type="number" inputmode="decimal" id="cl-renta" oninput="clVivo()" value="${v('rentaAct',v('rmin',''))}" placeholder="7000"></div>
+      <div class="fg"><label class="fl">Inflación anual %</label><input class="fi" type="number" inputmode="decimal" step="0.1" id="cl-infl" oninput="clVivo()" value="${v('infl',4)}"></div>
+    </div>
+    <label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-bottom:4px"><input type="checkbox" id="cl-rinfl" onchange="clVivo()" ${v('rinfl',true)?'checked':''} style="margin-top:2px"> Aplicar aumento por inflación al renovar (al inicio y cada 12 meses), redondeado a $100</label>
+    <div id="cl-renta-aum" style="font-size:12px;margin:0 0 12px 24px;color:var(--b,#0059A9);font-weight:700"></div>
+    <div class="st-sm">2 · Servicios</div>
+    <div class="fg"><label class="fl">Divido entre cuántos deptos</label><input class="fi" type="number" inputmode="numeric" min="1" id="cl-deptos" oninput="clVivo()" value="${v('deptos',1)}"></div>
+    ${serv('cl-agua','💧 Agua (promedio del inmueble)','bimestral',true)}
+    ${serv('cl-luz','⚡ Luz del servicio (áreas comunes)','bimestral',true)}
+    ${serv('cl-luzd','💡 Luz del depto (si la paga el dueño)','bimestral',false)}
+    ${serv('cl-predial','🏛️ Predial (promedio)','bimestral',true)}
+    <div class="st-sm">3 · Otros costos</div>
+    <div class="fg"><label class="fl">Pago a inmobiliaria</label><div style="display:flex;gap:8px"><input class="fi" type="number" inputmode="decimal" id="cl-inmob" oninput="clVivo()" value="${v('inmob',25)}" style="flex:1;min-width:0">
+      <select class="fi" id="cl-inmob-tipo" onchange="clVivo()" style="flex:0 0 160px;padding:9px 6px">${[['pct1','% de 1 renta · 1er mes'],['pct','% de la renta · cada mes'],['fijo','$ al mes']].map(([k,l])=>`<option value="${k}"${v('inmob-tipo','pct1')===k?' selected':''}>${l}</option>`).join('')}</select></div>
+      <div id="cl-inmob-mes" style="font-size:10px;color:var(--dim);margin-top:3px"></div></div>
+    <div class="fg"><label class="fl">🔧 Reparaciones $ aprox.</label><div style="display:flex;gap:8px"><input class="fi" type="number" inputmode="decimal" id="cl-rep" oninput="clVivo()" value="${v('rep',0)}" style="flex:1;min-width:0">
+      <select class="fi" id="cl-rep-per" onchange="clVivo()" style="flex:0 0 160px;padding:9px 6px">${[['inicio','todo en el 1er mes'],['mensual','al mes'],['anual','al año (repartido)']].map(([k,l])=>`<option value="${k}"${v('rep-per','inicio')===k?' selected':''}>${l}</option>`).join('')}</select></div>
+      <div class="cl-hint" id="cl-rep-hint" style="font-size:10px;color:var(--dim);margin-top:3px"></div></div>
+    <div class="st-sm">4 · Observaciones y mercado</div>
+    <div class="fg"><label class="fl">Observaciones del inquilino</label><textarea class="fi" id="cl-obs" rows="2" placeholder="Ej: ruidoso, paga puntual…">${clEsc(v('obs',''))}</textarea></div>
+    <div class="fl" style="margin-bottom:4px">Micro estudio de mercado · rango promedio</div>
+    <div class="grid2">
+      <div class="fg"><label class="fl">Desde $</label><input class="fi" type="number" inputmode="decimal" id="cl-mmin" value="${v('mmin','')}" placeholder="X"></div>
+      <div class="fg"><label class="fl">Hasta $</label><input class="fi" type="number" inputmode="decimal" id="cl-mmax" value="${v('mmax','')}" placeholder="Y"></div>
+    </div>
+    <div class="st-sm">Proyección</div>
+    <div class="grid2">
+      <div class="fg"><label class="fl">Meses a proyectar</label><select class="fi" id="cl-meses">${[12,24,36].map(n=>`<option value="${n}"${Number(v('meses',12))===n?' selected':''}>${n} meses</option>`).join('')}</select></div>
+      <div class="fg"><label class="fl">Mes de inicio</label><input class="fi" type="month" id="cl-inicio" value="${iniTxt}"></div>
+    </div>
+    <label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;margin-bottom:12px"><input type="checkbox" id="cl-prorr" ${v('prorr',true)?'checked':''} style="margin-top:2px"> Cobrar los servicios como cargo mensual parejo (si no, cada pago cae en el mes en que se paga)</label>
+    <button class="btn bg bfu" onclick="clCalcular()">Calcular corrida →</button>
+    <button class="btn bo bfu bsm" style="margin-top:10px" onclick="closeM();openCorridaDetallada()">Corrida detallada (ISR, hipoteca, plusvalía) →</button>
+    <div style="height:12px"></div></div>`);
+  clLlenarInqs(sel,v('tenId',''));
+  if(inmId&&inmId!==last.inmId)clPrecargar(inmId);else{clHints(sel);clVivo();}
+}
+function clLlenarInqs(inmId,tenSel){
+  const s=document.getElementById('cl-ten');if(!s)return;
+  const ten=clInqsDe(DB.inmuebles.find(x=>x.id===inmId)).sort((a,b)=>String(a.interior||'').localeCompare(String(b.interior||''),'es',{numeric:true}));
+  s.innerHTML=`<option value="">— Ninguno / escenario —</option>`+ten.map(t=>`<option value="${t.id}"${t.id===tenSel?' selected':''}>${clEsc((t.interior?t.interior+' · ':'')+t.nombre)}${t.renta?' · '+clFmt(t.renta):''}</option>`).join('');
+}
+function clElegirInq(tid){
+  const t=DB.inquilinos.find(x=>x.id===tid);if(!t)return;
+  const set=(id,val)=>{const e=document.getElementById(id);if(e)e.value=val;};
+  set('cl-nombre',t.nombre||'');set('cl-depto',t.interior||'');if(Number(t.renta)>0)set('cl-renta',Math.round(t.renta));
+  const obs=[t.comentarios,t.notas].filter(Boolean).join(' · ');if(obs)set('cl-obs',obs);
+  clVivo();
+}
+function clHints(inmId){
+  const im=DB.inmuebles.find(x=>x.id===inmId);
+  ['agua','luz','predial','rep'].forEach(k=>{const h=document.getElementById('cl-'+k+'-hint');if(h)h.textContent='';});
+  if(!im)return;
+  const r=clRealInmueble(im.nombre);
+  [['agua',r.agua],['luz',r.luz],['predial',r.predial],['rep',r.rep]].forEach(([k,t])=>{const h=document.getElementById('cl-'+k+'-hint');if(h&&t>0)h.textContent=`Real ${im.nombre}, 12 meses: ${clFmt(t)}`;});
+}
+function clPrecargar(inmId){
+  clHints(inmId);clLlenarInqs(inmId,'');
+  const im=DB.inmuebles.find(x=>x.id===inmId);if(!im){clVivo();return;}
+  const ten=clInqsDe(im);
+  const set=(id,val)=>{const e=document.getElementById(id);if(e&&val)e.value=Math.round(val);};
+  set('cl-deptos',Math.max(1,ten.length));
+  if(ten.length===1)clElegirInq(ten[0].id);
+  else{const w=ten.filter(t=>Number(t.renta)>0);if(w.length)set('cl-renta',w.reduce((s,t)=>s+Number(t.renta),0)/w.length);document.getElementById('cl-nombre').value='';document.getElementById('cl-depto').value='';}
+  const r=clRealInmueble(im.nombre);
+  const per=id=>document.getElementById(id+'-per').value;
+  if(r.agua)set('cl-agua',r.agua*CL_PER[per('cl-agua')].div/12);
+  if(r.luz)set('cl-luz',r.luz*CL_PER[per('cl-luz')].div/12);
+  if(r.predial)set('cl-predial',r.predial*CL_PER[per('cl-predial')].div/12);
+  if(r.rep){document.getElementById('cl-rep-per').value='anual';set('cl-rep',r.rep/Math.max(1,ten.length));}
+  clVivo();
+}
+// Renta del mes m (0 = inicio). Con aumento: renta actual × (1+inf)^(año+1), redondeada a $100.
+function clRentaMes(inp,m){
+  if(inp.rentaFija!=null)return inp.rentaFija;
+  const inf=(inp.infl||0)/100;
+  return inp.rinfl?clR100(inp.rentaAct*Math.pow(1+inf,Math.floor(m/12)+1)):inp.rentaAct;
+}
+// Cargo mensual por depto de un servicio (sin inflación), como la columna "cargo al mes" del Excel
+function clCargoMes(inp,k){const m=Number(inp[k]||0);if(!m)return 0;return m/(inp[k+'Div']?Math.max(1,inp.deptos||1):1)/CL_PER[inp[k+'Per']||'mensual'].div;}
+// Cálculo puro (también se usa en pruebas)
+function clProyectar(inp){
+  const H=inp.meses||12,inf=(inp.infl||0)/100;
+  const [y0,m0]=(inp.inicio||dMesSig()).split('-').map(Number);
+  const serv=(k,m,cal,cf)=>{
+    const monto=Number(inp[k]||0);if(!monto)return 0;
+    const per=inp[k+'Per']||'mensual',div=CL_PER[per].div,base=monto/(inp[k+'Div']?Math.max(1,inp.deptos||1):1);
+    if(inp.prorr||per==='mensual')return base/div*cf;
+    if(per==='bimestral')return m%2===0?base*cf:0;
+    return cal===0?base*cf:0; // anual: se paga en enero
+  };
+  const filas=[];
+  for(let m=0;m<H;m++){
+    const d=new Date(y0,m0-1+m,1),cal=d.getMonth(),cf=Math.pow(1+inf,m/12);
+    const renta=clRentaMes(inp,m);
+    const inmob=inp.inmobTipo==='pct1'?(m%12===0?renta*inp.inmob/100:0):inp.inmobTipo==='pct'?renta*inp.inmob/100:(inp.inmob||0)*cf;
+    const agua=serv('agua',m,cal,cf),luzS=serv('luz',m,cal,cf),luzD=serv('luzd',m,cal,cf),predial=serv('predial',m,cal,cf);
+    const rep=!inp.rep?0:inp.repPer==='inicio'?(m===0?inp.rep:0):inp.repPer==='mensual'?inp.rep*cf:inp.rep/12*cf;
+    const luz=luzS+luzD,gastos=inmob+agua+luz+predial+rep;
+    filas.push({fecha:d,etq:MN[cal]+' '+String(d.getFullYear()).slice(2),renta,inmob,agua,luzS,luzD,luz,predial,rep,gastos,libre:renta-gastos});
+  }
+  const sum=k=>filas.reduce((s,f)=>s+f[k],0);
+  const tot={};['renta','inmob','agua','luzS','luzD','luz','predial','rep','gastos','libre'].forEach(k=>tot[k]=sum(k));
+  const peor=filas.reduce((a,f)=>f.libre<a.libre?f:a,filas[0]),mejor=filas.reduce((a,f)=>f.libre>a.libre?f:a,filas[0]);
+  const a12=filas.slice(0,12),anio1={renta:a12.reduce((s,f)=>s+f.renta,0),gastos:a12.reduce((s,f)=>s+f.gastos,0)};anio1.ganancia=anio1.renta-anio1.gastos;
+  return {inp,filas,tot,anio1,ganMes:tot.libre/H,pctLibre:tot.renta?tot.libre/tot.renta*100:0,peor,mejor,negativos:filas.filter(f=>f.libre<0).length,
+    rentaInicio:filas[0].renta,
+    // aliases de compatibilidad
+    promMin:tot.libre/H,promMax:tot.libre/H};
+}
+// Escenarios de renta a 12 meses (para la segunda gráfica)
+function clEscenarios(inp){
+  const base=Object.assign({},inp,{meses:12});
+  const esc=[];
+  const add=(etq,renta,fija)=>{const R=clProyectar(Object.assign({},base,fija?{rentaFija:renta}:{}));esc.push({etq,renta:fija?renta:R.rentaInicio,R});};
+  if(inp.rinfl&&inp.infl)add('Renta actual',inp.rentaAct,true);
+  add(inp.rinfl&&inp.infl?'Con aumento':'Renta actual',0,false);
+  if(inp.mmin)add('Mercado mín.',inp.mmin,true);
+  if(inp.mmax&&inp.mmax!==inp.mmin)add('Mercado máx.',inp.mmax,true);
+  return esc;
+}
+function clLeer(){
+  const n=id=>{const e=document.getElementById(id);const v=e?parseFloat(e.value):NaN;return isFinite(v)?v:0;};
+  const s=id=>{const e=document.getElementById(id);return e?e.value:'';};
+  const b=id=>{const e=document.getElementById(id);return !!(e&&e.checked);};
+  const im=DB.inmuebles.find(x=>x.id===s('cl-inm'));
+  return {inmId:s('cl-inm'),inmNombre:im?im.nombre:'',tenId:s('cl-ten'),nombre:s('cl-nombre').trim(),depto:s('cl-depto').trim(),
+    rentaAct:n('cl-renta'),infl:n('cl-infl'),rinfl:b('cl-rinfl'),deptos:Math.max(1,Math.round(n('cl-deptos'))||1),
+    agua:n('cl-agua'),aguaPer:s('cl-agua-per'),aguaDiv:b('cl-agua-div'),luz:n('cl-luz'),luzPer:s('cl-luz-per'),luzDiv:b('cl-luz-div'),
+    luzd:n('cl-luzd'),luzdPer:s('cl-luzd-per'),luzdDiv:false,predial:n('cl-predial'),predialPer:s('cl-predial-per'),predialDiv:b('cl-predial-div'),
+    inmob:n('cl-inmob'),inmobTipo:s('cl-inmob-tipo')||'pct1',rep:n('cl-rep'),repPer:s('cl-rep-per')||'inicio',
+    obs:s('cl-obs').trim(),mmin:n('cl-mmin'),mmax:n('cl-mmax'),meses:Number(s('cl-meses'))||12,inicio:s('cl-inicio')||dMesSig(),prorr:b('cl-prorr')};
+}
+// Recalcula en vivo los cargos al mes y la renta con aumento (como la columna I del Excel)
+function clVivo(){
+  if(!document.getElementById('cl-renta'))return;
+  const inp=clLeer();
+  ['agua','luz','luzd','predial'].forEach(k=>{const e=document.getElementById('cl-'+k+'-mes');if(e){const c=clCargoMes(inp,k);e.textContent=c?`${clFmt(c)} al mes`+(inp[k+'Div']&&inp.deptos>1?` (÷${inp.deptos})`:''):'';}});
+  const ra=document.getElementById('cl-renta-aum');
+  if(ra)ra.textContent=inp.rentaAct?(inp.rinfl&&inp.infl?`Renta con aumento: ${clFmt(clRentaMes(inp,0))}`:`Renta para la corrida: ${clFmt(inp.rentaAct)}`):'';
+  const im=document.getElementById('cl-inmob-mes');
+  if(im){const r=clRentaMes(inp,0);im.textContent=!inp.inmob?'':inp.inmobTipo==='pct1'?`= ${clFmt(r*inp.inmob/100)} en el 1er mes de cada contrato`:inp.inmobTipo==='pct'?`= ${clFmt(r*inp.inmob/100)} al mes`:'';}
+}
+function dMesSig(){const d=new Date();d.setMonth(d.getMonth()+1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`;}
+function clCalcular(){
+  const inp=clLeer();
+  if(!inp.rentaAct){snack('Escribe la renta actual');return;}
+  if(inp.mmin&&inp.mmax&&inp.mmax<inp.mmin){const t=inp.mmin;inp.mmin=inp.mmax;inp.mmax=t;}
+  if(!inp.mmin&&inp.mmax)inp.mmin=inp.mmax;
+  const g=Object.assign({},inp);['agua','luz','luzd','predial','rep'].forEach(k=>{g[k+'-per']=inp[k+'Per'];g[k+'-div']=inp[k+'Div'];});
+  g['inmob-tipo']=inp.inmobTipo;clSaveLast(g);
+  CL_LAST=clProyectar(inp);CL_LAST.esc=clEscenarios(inp);
+  clMostrar();
+}
+
+// ── Gráfica de barras apiladas (canvas → PNG) ──
+// items: [{etq, etq2?, partes:{libre,inmob,agua,luz,predial,rep}}]; libre puede ser negativo (se dibuja bajo el cero, en rojo)
+function clApiladas(items,o){
+  o=o||{};const W=o.w||720,Hh=o.h||300,sc=2,font="'Segoe UI',system-ui,-apple-system,sans-serif";
+  const cv=document.createElement('canvas');cv.width=W*sc;cv.height=Hh*sc;
+  const c=cv.getContext('2d');if(!c)return '';
+  c.scale(sc,sc);c.fillStyle='#fff';c.fillRect(0,0,W,Hh);
+  // leyenda (siempre presente: varias series); se acomoda en renglones si no cabe
+  const usadas=CL_SERIES.filter(s=>items.some(it=>Math.abs(it.partes[s.k]||0)>0.5)).map(s=>({c:s.c,l:s.l}));
+  if(items.some(it=>it.partes.libre<0))usadas.push({c:CL_NEG,l:'No alcanza'});
+  c.font=`11px ${font}`;const legPos=[];let lx=58,lyR=0;
+  usadas.forEach(s=>{const w=24+c.measureText(s.l).width;if(lx+w>W-12&&lx>58){lx=58;lyR++;}legPos.push([s,lx,10+lyR*16]);lx+=w+4;});
+  const legH=12+(lyR+1)*16,pad={l:58,r:12,t:legH+(o.etqArriba?20:12),b:o.etq2?36:24};
+  const costos=CL_SERIES.slice(1).map(s=>s.k);
+  const n=items.length;
+  const tops=items.map(it=>costos.reduce((s,k)=>s+(it.partes[k]||0),0)+Math.max(0,it.partes.libre));
+  let lo=Math.min(0,...items.map(it=>it.partes.libre)),hi=Math.max(1,...tops);
+  const raw=(hi-lo)/4,mag=Math.pow(10,Math.floor(Math.log10(raw))),step=[1,2,2.5,5,10].map(x=>x*mag).find(x=>x>=raw);
+  if(lo<0)lo-=raw*0.35;
+  lo=Math.floor(lo/step)*step;hi=Math.ceil(hi/step)*step;
+  const pw=W-pad.l-pad.r,ph=Hh-pad.t-pad.b,y=v=>pad.t+(hi-v)/(hi-lo)*ph,bw=pw/n;
+  c.font=`11px ${font}`;c.textBaseline='middle';c.textAlign='left';
+  legPos.forEach(([s,x,yy])=>{c.fillStyle=s.c;c.fillRect(x,yy-5,10,10);c.fillStyle='#334155';c.fillText(s.l,x+14,yy);});
+  // rejilla
+  c.font=`10px ${font}`;c.textAlign='right';
+  for(let v=lo;v<=hi+1e-6;v+=step){
+    c.strokeStyle=Math.abs(v)<1e-6?'#64748B':'#E5E9EF';c.lineWidth=Math.abs(v)<1e-6?1.2:1;
+    c.beginPath();c.moveTo(pad.l,Math.round(y(v))+.5);c.lineTo(W-pad.r,Math.round(y(v))+.5);c.stroke();
+    c.fillStyle='#64748B';c.fillText(clFmtK(v),pad.l-6,y(v));
+  }
+  const etqCada=o.etq2?1:Math.max(1,Math.ceil((c.measureText('Ago 27').width+8)/bw));
+  const bwi=Math.max(4,Math.min(o.maxBar||60,bw*0.64)),gap=1.5;
+  const rr=(x,yT,w,h,r)=>{c.beginPath();c.moveTo(x,yT+h);c.lineTo(x,yT+r);c.quadraticCurveTo(x,yT,x+r,yT);c.lineTo(x+w-r,yT);c.quadraticCurveTo(x+w,yT,x+w,yT+r);c.lineTo(x+w,yT+h);c.closePath();c.fill();};
+  const rrAbajo=(x,yT,w,h,r)=>{c.beginPath();c.moveTo(x,yT);c.lineTo(x,yT+h-r);c.quadraticCurveTo(x,yT+h,x+r,yT+h);c.lineTo(x+w-r,yT+h);c.quadraticCurveTo(x+w,yT+h,x+w,yT+h-r);c.lineTo(x+w,yT);c.closePath();c.fill();};
+  items.forEach((it,i)=>{
+    const x0=pad.l+i*bw,bx=x0+(bw-bwi)/2;
+    const segs=[];if(it.partes.libre>0)segs.push(['libre',it.partes.libre]);
+    costos.forEach(k=>{if((it.partes[k]||0)>0.5)segs.push([k,it.partes[k]]);});
+    let acc=0;
+    segs.forEach(([k,val],j)=>{
+      const yb=y(acc),yt=y(acc+val),h=yb-yt;acc+=val;
+      c.fillStyle=CL_SERIES.find(s=>s.k===k).c;
+      const last=j===segs.length-1,hh=Math.max(0.8,h-(j>0?gap:0));
+      if(last)rr(bx,yt,bwi,hh,Math.min(4,bwi/2,hh));else c.fillRect(bx,yt,bwi,hh);
+      if(o.valores&&h>15){c.fillStyle=k==='libre'||k==='predial'?'#fff':'#16202E';c.font=`600 10px ${font}`;c.textAlign='center';c.textBaseline='middle';c.fillText(clFmtK(val),bx+bwi/2,yt+h/2);}
+    });
+    if(it.partes.libre<0){const yT=y(0)+gap,h=y(it.partes.libre)-y(0)-gap;c.fillStyle=CL_NEG;rrAbajo(bx,yT,bwi,Math.max(1,h),Math.min(4,bwi/2,Math.max(1,h)));}
+    if(i%etqCada===0){c.fillStyle='#475569';c.textAlign='center';c.textBaseline='top';c.font=`${o.etq2?'600 ':''}10.5px ${font}`;c.fillText(it.etq,x0+bw/2,Hh-pad.b+6);
+      if(o.etq2){c.font=`10px ${font}`;c.fillStyle='#64748B';c.fillText(it.etq2,x0+bw/2,Hh-pad.b+20);}}
+    if(o.etqArriba&&o.etqArriba[i]){c.fillStyle='#16202E';c.font=`700 11px ${font}`;c.textAlign='center';c.textBaseline='bottom';c.fillText(o.etqArriba[i],x0+bw/2,y(Math.max(tops[i],0))-5);}
+  });
+  // etiquetas selectivas (mejor y peor mes): renta libre del mes
+  c.font=`600 10.5px ${font}`;const usados=[];
+  (o.marcar||[]).forEach(i=>{const it=items[i],cx=Math.min(W-pad.r-22,Math.max(pad.l+22,pad.l+i*bw+bw/2)),tw=c.measureText(clFmtK(it.partes.libre)).width+6;
+    if(usados.some(u=>Math.abs(u-cx)<tw))return;usados.push(cx);c.fillStyle='#16202E';c.textAlign='center';
+    if(it.partes.libre>=0){c.textBaseline='bottom';c.fillText(clFmtK(it.partes.libre),cx,y(tops[i])-5);}
+    else{c.textBaseline='top';c.fillText(clFmtK(it.partes.libre),cx,y(it.partes.libre)+4);}});
+  return cv.toDataURL('image/png');
+}
+const clPartes=f=>({libre:f.libre,inmob:f.inmob,agua:f.agua,luz:f.luz,predial:f.predial,rep:f.rep});
+function clGrafica(R,wCss,hCss){
+  const F=R.filas,marcar=[F.indexOf(R.peor)];if(R.peor!==R.mejor)marcar.push(F.indexOf(R.mejor));
+  return clApiladas(F.map(f=>({etq:f.etq,partes:clPartes(f)})),{w:wCss,h:hCss||300,marcar,maxBar:34});
+}
+function clGraficaEsc(R,wCss,hCss){
+  const E=R.esc||[];if(!E.length)return '';
+  return clApiladas(E.map(e=>({etq:e.etq,etq2:clFmt(e.renta)+' al mes',partes:{libre:e.R.tot.libre,inmob:e.R.tot.inmob,agua:e.R.tot.agua,luz:e.R.tot.luz,predial:e.R.tot.predial,rep:e.R.tot.rep}})),
+    {w:wCss,h:hCss||260,etq2:true,valores:true,maxBar:110});
+}
+function clResumenHTML(R){
+  const A=R.anio1,k=(l,v,col)=>`<div class="card" style="padding:9px 10px"><div style="font-size:9.5px;color:var(--dim);text-transform:uppercase;letter-spacing:.4px">${l}</div><div style="font-weight:700;font-size:14px;color:${col||'var(--txt)'}">${v}</div></div>`;
+  return `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:12px">
+    ${k('Renta total · 12 mensualidades',clFmt(A.renta))}${k('Gastos · 12 meses',clFmt(A.gastos))}
+    ${k('Ganancia · 12 meses',clFmt(A.ganancia),A.ganancia<0?'var(--r)':'#0059A9')}${k('Peor mes',`${R.peor.etq} · ${clFmtK(R.peor.libre)}`,R.peor.libre<0?'var(--r)':null)}
+  </div>`;
+}
+function clMostrar(){
+  const R=CL_LAST;if(!R)return;const p=R.inp;
+  const w=Math.max(340,Math.min(720,(window.innerWidth||430)-56));
+  const img=clGrafica(R,w,300),img2=clGraficaEsc(R,w,260);
+  const quien=[p.nombre,p.depto,p.inmNombre].filter(Boolean).join(' · ');
+  modal(`<div class="ms" style="max-height:94vh"><div class="mh"></div>
+    <div class="mt2">💹 Corrida ejecutiva${quien?' · '+clEsc(quien):''}</div>
+    <div style="font-size:11px;color:var(--dim);margin-bottom:12px">Renta ${clFmt(R.rentaInicio)}${p.rinfl&&p.infl?` (con aumento de ${p.infl}%)`:''} · ${R.filas[0].etq} a ${R.filas[R.filas.length-1].etq} · queda libre el ${R.pctLibre.toFixed(0)}% de la renta${R.negativos?` · <b style="color:var(--r)">${R.negativos} mes(es) no alcanza</b>`:''}</div>
+    ${clResumenHTML(R)}
+    <div style="font-size:12px;font-weight:700;margin:2px 0 4px">Renta por mes y en qué se va</div>
+    ${img?`<img src="${img}" alt="Renta por mes, apilada" style="width:100%;border:1px solid #E4E9EF;border-radius:9px">`:''}
+    <div style="font-size:12px;font-weight:700;margin:12px 0 4px">Escenarios de renta · 12 meses</div>
+    ${img2?`<img src="${img2}" alt="Escenarios de renta, apilada" style="width:100%;border:1px solid #E4E9EF;border-radius:9px">`:''}
+    <div style="font-size:10px;color:var(--dim);margin:4px 0 12px">Cada barra = la renta; el azul de abajo es lo que queda libre (ganancia) y encima los gastos.</div>
+    <button class="btn bg bfu" onclick="clPDF()">📄 PDF imprimible (2 hojas)</button>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="btn bo" style="flex:1" onclick="openCorridaSelector()">✏️ Ajustar valores</button>
+      <button class="btn bo" style="flex:1" onclick="closeM()">Cerrar</button>
+    </div><div style="height:12px"></div></div>`);
+}
+async function clPDF(){
+  const R=CL_LAST;if(!R){snack('Primero calcula');return;}
+  const p=R.inp,A=R.anio1,largo=p.meses>12;
+  const img=clGrafica(R,718,430),img2=clGraficaEsc(R,718,largo?175:255);
+  const B='#0059A9',L='#E4E9EF',D='#64748B',T='#16202E';
+  const caja=(tit,cuerpo,extra)=>`<td style="vertical-align:top;padding:0 ${extra||0}"><div style="border:1px solid ${L};border-radius:6px;padding:9px 10px;height:100%"><div style="font-size:9.5px;font-weight:700;letter-spacing:.6px;color:${B};text-transform:uppercase;margin-bottom:6px">${tit}</div>${cuerpo}</div></td>`;
+  const fila=(a,b,st)=>`<tr><td style="padding:2.5px 0;font-size:10.5px;color:${D};${st||''}">${a}</td><td style="padding:2.5px 0;font-size:10.5px;text-align:right;white-space:nowrap;${st||''}">${b}</td></tr>`;
+  const rInm=clRentaMes(p,0);
+  const inmTxt=!p.inmob?'—':p.inmobTipo==='pct1'?`${p.inmob}% · 1er mes`:p.inmobTipo==='pct'?`${p.inmob}% · cada mes`:`${clFmt(p.inmob)} al mes`;
+  const inmMonto=p.inmobTipo==='pct1'?rInm*p.inmob/100:p.inmobTipo==='pct'?rInm*p.inmob/100:p.inmob;
+  const repTxt=!p.rep?'—':p.repPer==='inicio'?'1er mes':p.repPer==='mensual'?'al mes':'al año';
+  const col1=`<table style="width:100%;border-collapse:collapse">
+    ${fila('Renta actual',clFmt(p.rentaAct))}${fila('Inflación',`${p.infl||0}%`)}
+    ${fila('<b style="color:'+T+'">Renta con aumento</b>',`<b>${clFmt(rInm)}</b>`)}
+    <tr><td colspan="2" style="padding:5px 0 2px;font-size:9px;font-weight:700;color:${D};letter-spacing:.5px">OTROS COSTOS</td></tr>
+    ${fila(`Inmobiliaria <span style="font-size:9.5px">(${inmTxt})</span>`,p.inmob?clFmt(inmMonto):'—')}
+    ${fila(`Reparaciones <span style="font-size:9.5px">(${repTxt})</span>`,p.rep?clFmt(p.rep):'—')}
+    <tr><td colspan="2" style="border-top:1px solid ${L};padding-top:3px"></td></tr>
+    ${fila('<b style="color:'+T+'">Renta total</b> <span style="font-size:9.5px">(12 mensualidades)</span>',`<b>${clFmt(A.renta)}</b>`)}
+    ${fila('Gastos (12 meses)',clFmt(A.gastos))}
+    ${fila('<b style="color:'+T+'">Ganancia</b> <span style="font-size:9.5px">(12 men. − gastos)</span>',`<b style="font-size:12.5px;color:${A.ganancia<0?'#C0392B':B}">${clFmt(A.ganancia)}</b>`)}
+  </table>`;
+  const sv=[['agua','Agua'],['luz','Luz del servicio'],['luzd','Luz del depto'],['predial','Predial']];
+  const tdS=`padding:3px 3px;font-size:10px;border-bottom:1px solid #EEF1F4;text-align:right;white-space:nowrap`;
+  const totMes=sv.reduce((s,[k])=>s+clCargoMes(p,k),0);
+  const col2=`<table style="width:100%;border-collapse:collapse"><tr>
+      <th style="${tdS};text-align:left;font-size:8.5px;color:${D};font-weight:600">Concepto</th><th style="${tdS};font-size:8.5px;color:${D};font-weight:600">Monto</th><th style="${tdS};font-size:8.5px;color:${D};font-weight:600">÷</th><th style="${tdS};font-size:8.5px;color:${D};font-weight:600">Al mes</th></tr>
+    ${sv.map(([k,l])=>`<tr><td style="${tdS};text-align:left">${l}${p[k]?`<div style="font-size:8.5px;color:${D}">${CL_PER[p[k+'Per']].n}</div>`:''}</td><td style="${tdS}">${p[k]?clFmt(p[k]):'—'}</td><td style="${tdS}">${p[k]&&p[k+'Div']?p.deptos:'—'}</td><td style="${tdS};font-weight:600">${p[k]?clFmt(clCargoMes(p,k)):'—'}</td></tr>`).join('')}
+    <tr><td style="${tdS};text-align:left;font-weight:700;border-bottom:none">Cargo al mes</td><td style="${tdS};border-bottom:none"></td><td style="${tdS};border-bottom:none"></td><td style="${tdS};font-weight:700;color:${B};border-bottom:none">${clFmt(totMes)}</td></tr></table>`;
+  const enRango=p.mmin?(rInm<p.mmin?'por debajo del rango':rInm>(p.mmax||p.mmin)?'por encima del rango':'dentro del rango'):'';
+  const col3=`<div style="font-size:10.5px;min-height:54px;white-space:pre-wrap">${p.obs?clEsc(p.obs):`<span style="color:#94A3B8">Sin observaciones</span>`}</div>
+    <div style="border-top:1px solid ${L};margin-top:8px;padding-top:7px"><div style="font-size:9.5px;font-weight:700;letter-spacing:.6px;color:${B};text-transform:uppercase;margin-bottom:3px">Micro estudio de mercado</div>
+    <div style="font-size:10px;color:${D}">Rango promedio</div><div style="font-size:14px;font-weight:700">${p.mmin?clRango(p.mmin,p.mmax||p.mmin):'—'}</div>
+    ${enRango?`<div style="font-size:10px;color:${D};margin-top:2px">La renta con aumento queda <b style="color:${T}">${enRango}</b></div>`:''}</div>`;
+  const ident=(l,v)=>`<td style="padding:7px 10px;background:#F6F8FB;border:1px solid ${L}"><div style="font-size:8.5px;color:${D};letter-spacing:.5px;text-transform:uppercase">${l}</div><div style="font-size:13px;font-weight:700;color:${T}">${clEsc(v||'—')}</div></td>`;
+  const leyenda='Cada barra es la renta del mes: el azul de abajo es lo que queda libre y encima, apilados, los gastos. En rojo, bajo el cero, lo que falta cuando la renta no alcanza.';
+  // Hoja 2: detalle
+  const th=`padding:${largo?3:4}px 5px;border-bottom:2px solid ${B};font-size:9px;text-align:right;color:#334155`;
+  const td=`padding:${p.meses>24?0.9:largo?1.6:3.2}px 5px;border-bottom:1px solid ${L};font-size:${p.meses>24?8.2:largo?8.6:9.8}px;text-align:right;white-space:nowrap`;
+  const c0=v=>Math.round(v)?clFmt(v):'—';
+  const filas=R.filas.map(f=>`<tr><td style="${td};text-align:left">${f.etq}</td><td style="${td}">${clFmt(f.renta)}</td><td style="${td}">${c0(f.inmob)}</td><td style="${td}">${c0(f.agua)}</td><td style="${td}">${c0(f.luz)}</td><td style="${td}">${c0(f.predial)}</td><td style="${td}">${c0(f.rep)}</td><td style="${td}">${c0(f.gastos)}</td><td style="${td};font-weight:700;color:${f.libre<0?'#C0392B':T}">${clFmt(f.libre)}</td></tr>`).join('');
+  const Tt=R.tot,tb=`${td};font-weight:700`;
+  const sup=[['Renta',p.rinfl&&p.infl?`renta actual + ${p.infl}% al renovar (al inicio${p.meses>12?' y cada 12 meses':''}), redondeada a $100`:'fija todo el periodo'],
+    ['Servicios',`${p.prorr?'cargo mensual parejo':'cada pago en el mes en que se paga (anual en enero)'}; los marcados con ÷ se dividen entre ${p.deptos} depto(s)`],
+    ['Inflación',`${p.infl||0}% anual sobre servicios${p.repPer!=='inicio'?' y reparaciones':''}`],
+    ['Inmobiliaria',p.inmobTipo==='pct1'?`${p.inmob}% de una renta en el 1er mes de cada contrato de 12 meses`:inmTxt],
+    ['Reparaciones',p.rep?`${clFmt(p.rep)} ${p.repPer==='inicio'?'en el 1er mes':p.repPer==='mensual'?'al mes':'al año, repartido por mes'}`:'sin reparaciones']];
+  const quien=[p.nombre,p.depto,p.inmNombre].filter(Boolean).join(' · ')||'Escenario';
+  const periodo=`${R.filas[0].etq} a ${R.filas[R.filas.length-1].etq} (${p.meses} meses)`;
+  const hoja1=pdfEncabezado('Corrida financiera ejecutiva',`${quien} · ${periodo}`)+
+  `<table style="width:100%;border-collapse:collapse;margin-bottom:10px"><tr>${ident('Inquilino',p.nombre)}${ident('Departamento',p.depto)}${ident('Inmueble',p.inmNombre)}</tr></table>
+  <table style="width:100%;border-collapse:separate;border-spacing:8px 0;margin:0 -8px 12px;table-layout:fixed"><tr>
+    ${caja('Renta y costos',col1)}${caja('Servicios por depto',col2)}${caja('Observaciones del inquilino',col3)}</tr></table>
+  <div style="font-size:12px;font-weight:700;margin:2px 0 4px;color:${T}">Renta por mes y en qué se va</div>
+  ${img?`<img src="${img}" style="width:100%;display:block;border:1px solid ${L}">`:''}
+  <div style="font-size:9px;color:${D};margin-top:3px">${leyenda}</div>`;
+  const hoja2=`<div style="page-break-before:always;break-before:page"></div>
+  <div style="font-size:10px;letter-spacing:1px;color:${B};font-weight:700;text-transform:uppercase;border-bottom:2px solid ${B};padding-bottom:5px;margin-bottom:10px">${clEsc(quien)} · detalle</div>
+  <div style="font-size:12px;font-weight:700;margin:0 0 4px;color:${T}">Escenarios de renta · 12 meses</div>
+  ${img2?`<img src="${img2}" style="width:100%;display:block;border:1px solid ${L}">`:''}
+  <div style="font-size:9px;color:${D};margin:3px 0 10px">Misma estructura de gastos con distintas rentas: renta actual, con aumento y el rango del micro estudio de mercado. El número en azul es la ganancia de 12 meses.</div>
+  <div style="font-size:12px;font-weight:700;margin:0 0 3px;color:${T}">Detalle mensual (MXN)</div>
+  <table style="width:100%;border-collapse:collapse">
+    <thead><tr><th style="${th};text-align:left">Mes</th><th style="${th}">Renta</th><th style="${th}">Inmobiliaria</th><th style="${th}">Agua</th><th style="${th}">Luz</th><th style="${th}">Predial</th><th style="${th}">Reparac.</th><th style="${th}">Gastos</th><th style="${th}">Renta libre</th></tr></thead>
+    <tbody>${filas}
+    <tr style="background:#EDF1F6"><td style="${tb};text-align:left">Total</td><td style="${tb}">${clFmt(Tt.renta)}</td><td style="${tb}">${c0(Tt.inmob)}</td><td style="${tb}">${c0(Tt.agua)}</td><td style="${tb}">${c0(Tt.luz)}</td><td style="${tb}">${c0(Tt.predial)}</td><td style="${tb}">${c0(Tt.rep)}</td><td style="${tb}">${c0(Tt.gastos)}</td><td style="${tb};color:${Tt.libre<0?'#C0392B':B}">${clFmt(Tt.libre)}</td></tr>
+    </tbody></table>
+  <div style="font-size:11px;font-weight:700;margin:${largo?6:10}px 0 2px;color:${T}">Supuestos</div>
+  <div style="font-size:${largo?8.6:9.5}px;line-height:1.45">${sup.map(([a,b])=>`<span style="color:${D}">${a}:</span> ${b}`).join(' · ')}.</div>
+  <div style="font-size:8.5px;color:#94A3B8;margin-top:6px">Proyección con montos aproximados; no incluye ISR ni hipoteca.</div>`;
+  const nom=[p.nombre||p.inmNombre||'escenario',p.depto].filter(Boolean).join('_');
+  await pdfDesdeHTML(`<div style="margin:-10px 0 0">${hoja1}${hoja2}</div>`,`corrida_${nom.replace(/[^\w\-]+/g,'_').slice(0,40)}_${p.inicio}.pdf`);
+}
+
+// Corrida detallada anterior (ISR, hipoteca, plusvalía)
+function openCorridaDetallada(){
   const inms=DB.inmuebles.slice().sort((a,b)=>(a.nombre||'').localeCompare(b.nombre||''));
   let opts=inms.map(im=>{
     const tenants=DB.inquilinos.filter(t=>t.estado==='activo'&&(t.inmuebleId===im.id||t.inmueble===im.nombre)&&Number(t.renta||0)>0);
@@ -7072,7 +7469,7 @@ function renderRep(){
     <div class="ro" onclick="openPPTGenerator()"><div style="font-size:26px">📊</div><div><div class="rtit">Generar presentación (PPTX)</div><div class="rdesc">Reporte por propietario: inmuebles, deudas, OPEX, recomendaciones</div></div></div>
 
     <div class="st" style="margin-top:14px">💹 Análisis financiero</div>
-    <div class="ro" onclick="openCorridaSelector()"><div style="font-size:26px">💹</div><div><div class="rtit">Corrida financiera</div><div class="rdesc">Rentabilidad a 12 meses: Cap Rate, NOI, ROI, plusvalía · precarga desde inmueble</div></div></div>
+    <div class="ro" onclick="openCorridaSelector()"><div style="font-size:26px">💹</div><div><div class="rtit">Corrida financiera</div><div class="rdesc">Por departamento: renta con aumento, servicios ÷ deptos, ganancia del año y gráficas apiladas · PDF de 2 hojas</div></div></div>
 
     <div class="st" style="margin-top:14px">📧 Reporte diario</div>
     <div class="ro" onclick="openDailySummary()"><div style="font-size:26px">📧</div><div><div class="rtit">Resumen del día (correo/WA)</div><div class="rdesc">Cobranza, gastos, incidentes, obras</div></div></div>
